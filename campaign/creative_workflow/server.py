@@ -7,6 +7,29 @@ ROOT=Path(__file__).resolve().parent; DATA=ROOT/'data'; PROJECT=DATA/'project.js
 # Reuse the established ModelArk adapter in the existing campaign, not a second API client.
 spec=importlib.util.spec_from_file_location('providers',ROOT.parent/'harness/providers.py');providers=importlib.util.module_from_spec(spec);spec.loader.exec_module(providers)
 provider=providers.ModelArk()
+sys.path.insert(0,str(ROOT.parent))
+from harness import adapters as _adapters, video_models as _vm
+MODEL_SPEC=os.environ.get('STUDIO_MODEL','seedance')  # 'seedance[:model-id]' or a path to a generic adapter JSON
+ADAPTER=None if MODEL_SPEC=='seedance' else _adapters.load(MODEL_SPEC)
+class AdapterProvider:
+ """Gives any adapter the same three calls the server already uses for Seedance."""
+ def __init__(self,a):self.a=a
+ def submit_video(self,native):return {'id':self.a.submit(native)}
+ def get_task(self,tid):
+  r=self.a.poll(tid);return {'status':r['status'],'content':{'video_url':r['video_url']},'error':r['error']}
+ def download(self,url,dest):return self.a.download(url,dest)
+if ADAPTER:provider=AdapterProvider(ADAPTER)
+def native_body(body,record):
+ """Turn the studio's internal request into the selected model's own body, after checking its limits."""
+ imgs=[b for b in record['bindings'] if b.get('file') and b['role'] in ('first_frame','reference_image')]
+ paths=[str(DATA/b['file']) for b in imgs]
+ first=paths[0] if body.get('ratio')=='adaptive' and paths else None
+ req=_vm.VideoRequest(prompt=body['content'][0]['text'],seconds=body['duration'],aspect_ratio=body['ratio'] if body['ratio']!='adaptive' else '16:9',
+  resolution=body['resolution'],first_frame=first,reference_images=tuple(paths) if not first else (),
+  reference_video=next((b['url'] for b in record['bindings'] if b.get('role')=='reference_video' and b.get('url')),None),audio=body.get('generate_audio',False),seed=body.get('seed'))
+ pl=_vm.plan(req,ADAPTER.caps)
+ if not pl.ok:raise ValueError('This model cannot run the shot as written: '+'; '.join(pl.problems))
+ return ADAPTER.build(pl.request)
 sys.path.insert(0,str(ROOT));
 def stamp():return datetime.datetime.now(datetime.timezone.utc).isoformat()
 def read():
@@ -81,9 +104,9 @@ def submit(id,kind):
   p=read();s=shot(p,id)
   if not s:raise ValueError('Unknown shot')
   if any(t['status'] in ('submitting','submitted','running','queued','submit_unknown') for t in s['takes']):raise ValueError('A submission is pending or uncertain. Check it before submitting another.')
-  body,record=payload(p,s,kind);rid=f"{id}-{int(time.time()*1000)}";run=DATA/'runs'/rid;run.mkdir();(run/'request.json').write_text(json.dumps(record,indent=2)+'\n')
+  body,record=payload(p,s,kind);native=native_body(body,record) if ADAPTER else None;rid=f"{id}-{int(time.time()*1000)}";run=DATA/'runs'/rid;run.mkdir();(run/'request.json').write_text(json.dumps(record,indent=2)+'\n')
   take={'id':rid,'status':'submitting','mode':record['mode'],'created':stamp(),'request_file':str((run/'request.json').relative_to(DATA)),'prompt':body['content'][0]['text'],'seed':body['seed'],'resolution':'480p','decision':'pending','file':None,'task_id':None};s['takes'].append(take);event(p,'submit_started',rid);write(p)
- try:result=provider.submit_video(body)
+ try:result=provider.submit_video(native if native is not None else body)
  except Exception as e:
   with LOCK:
    p=read();t=clip(shot(p,id),rid);t.update(status=('failed' if 'ModelArk HTTP 400' in str(e) else 'submit_unknown'),error=str(e));event(p,'submission_failed' if t['status']=='failed' else 'submission_uncertain',rid);write(p)

@@ -15,7 +15,7 @@ Shots are described once as a provider-neutral `VideoRequest` (`harness/video_mo
 
 Adapters (`harness/adapters.py`): `seedance` is built in. Any other async HTTP model can be added without code with a JSON config (`harness/examples/generic_example.json`): endpoints, auth from environment variables, body template, and where to find the task id, status and video URL. It also handles APIs that report errors inside an HTTP 200 body. Capability presets for Kling, Runway, Luma, MiniMax and a local Wan are in `PRESETS`.
 
-Status: the neutral layer and adapters are unit tested with fake HTTP. Only Seedance has been used for real; every other preset is from public docs and must be checked against your account. Research and open gaps: `docs/MODEL_RESEARCH.md`. The review server still submits through the Seedance path; moving it onto adapters is the next step.
+Status: the neutral layer and adapters are unit tested with fake HTTP. Only Seedance has been used for real; every other preset is from public docs and must be checked against your account. Research and open gaps: `docs/MODEL_RESEARCH.md`. The review server uses Seedance by default. Set `STUDIO_MODEL=seedance:<model-id>` or `STUDIO_MODEL=path/to/adapter.json` to run shots through another model; the server checks the shot against that model's limits and refuses before anything is submitted.
 
 ## Run it
 
