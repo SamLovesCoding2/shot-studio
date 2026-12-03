@@ -1,0 +1,4 @@
+# Python 3.11+
+numpy>=1.26
+Pillow>=10.0
+# System tools (not pip): ffmpeg + ffprobe with libx264 (brew install ffmpeg), rsvg-convert (brew install librsvg)
