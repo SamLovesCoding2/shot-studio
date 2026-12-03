@@ -37,3 +37,16 @@ def ffprobe():
         return os.environ["STUDIO_FFPROBE"]
     sibling = os.path.join(os.path.dirname(ffmpeg()), "ffprobe")
     return sibling if os.path.exists(sibling) else (shutil.which("ffprobe") or "ffprobe")
+
+
+def last_frame(video, dest):
+    """Save the final frame of `video` as a PNG so the next shot can start from it (continuity chaining)."""
+    import subprocess
+    from pathlib import Path
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg(), "-v", "error", "-y", "-sseof", "-0.2", "-i", str(video), "-update", "1", "-frames:v", "1", str(dest)]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+    if not dest.is_file() or dest.stat().st_size == 0:
+        raise RuntimeError("could not extract the last frame")
+    return dest

@@ -1,0 +1,8 @@
+{"name": "example-model",
+ "capabilities": {"min_seconds": 5, "max_seconds": 10, "resolutions": ["720p"], "last_frame": false},
+ "error_code": {"path": "base_resp.status_code", "ok": 0, "message": "base_resp.status_msg"},
+ "submit": {"url": "https://api.example.com/v1/video", "headers": {"Authorization": "Bearer ${EXAMPLE_API_KEY}"},
+            "body": {"model": "example-1", "prompt": "${prompt}", "duration": "${seconds}", "first_frame_image": "${first_frame}"},
+            "task_id": "task_id"},
+ "poll": {"url": "https://api.example.com/v1/video/${task_id}", "headers": {"Authorization": "Bearer ${EXAMPLE_API_KEY}"},
+          "status": "status", "video_url": "result.url", "error": "error.message"}}
