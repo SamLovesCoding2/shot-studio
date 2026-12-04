@@ -40,3 +40,17 @@ Tests never call the API and never read a key.
 ## Known limits
 
 Exports left as `running` when the server stops need a manual edit of `project.json`. Concurrent writes to the same project are serialised by one lock, so run a single instance. This is a review tool, not a multi-user service.
+
+## Fixing what every model gets wrong
+
+`harness/craft.py` holds the fixes, each from a documented failure (`docs/research/`, comparison in `docs/COMPETITIVE_ANALYSIS.md`):
+
+- **Logo and text blur:** set a logo image in the project (`logo` on `/api/brief`) and the export composites the real file on top, so the model never has to spell it.
+- **Chaining:** turn on `chain_previous` for a shot and it starts from the last frame of the previous shot's approved take. If there is none, it falls back to the approved still.
+- **Ignored "no X":** constraints on a shot (`negative`) are rewritten as what should be there instead.
+- **Color drift:** the shared color look from the brief is added to every prompt.
+- **References:** warnings for too many references, duplicate roles, multi-view sheets and burned-in captions.
+- **Cost:** the page shows the active model and a 5 second estimate once you add your own prices (`price` on `/api/brief`); otherwise it says the cost is unknown.
+- **Seams:** `craft.trim` cuts the dead frames at clip joins.
+
+Chaining, constraints and the logo are set through the API for now; only the color look and the model label have page controls.

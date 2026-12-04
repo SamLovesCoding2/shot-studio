@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parent; DATA=ROOT/'data'; PROJECT=DATA/'project.js
 spec=importlib.util.spec_from_file_location('providers',ROOT.parent/'harness/providers.py');providers=importlib.util.module_from_spec(spec);spec.loader.exec_module(providers)
 provider=providers.ModelArk()
 sys.path.insert(0,str(ROOT.parent))
-from harness import adapters as _adapters, video_models as _vm
+from harness import adapters as _adapters, video_models as _vm, craft as _craft, media as _media
 MODEL_SPEC=os.environ.get('STUDIO_MODEL','seedance')  # 'seedance[:model-id]' or a path to a generic adapter JSON
 ADAPTER=None if MODEL_SPEC=='seedance' else _adapters.load(MODEL_SPEC)
 class AdapterProvider:
@@ -59,6 +59,21 @@ def known_image(p,asset):
  x=next((a for a in p['assets'] if a['id']==asset),None)
  if not x or x['kind']!='image':raise ValueError('Choose an uploaded image reference')
  return local(x['file'])
+def chain_frame(p,s):
+ """If the shot asks to chain, return the last frame of the previous shot's selected take; else None (the approved still is used)."""
+ if not s.get('chain_previous'):return None
+ i=p['shots'].index(s)
+ if i==0:return None
+ prev=p['shots'][i-1];t=clip(prev,prev.get('selected')) if prev.get('selected') not in (None,'original') else None
+ if not t or t.get('status')!='succeeded' or not t.get('file'):return None
+ src=local(t['file']);out=DATA/'chain'/f"{s['id']}-from-{prev['id']}-{t['id']}.png"
+ if not out.is_file():_media.last_frame(src,out)
+ return out
+def active_model(p):
+ caps=ADAPTER.caps if ADAPTER else _adapters.PRESETS['seedance-2.5']
+ price=p.get('price') or {}
+ secs=5;amt,txt=_craft.estimate_cost(caps.cost_unit,secs,price=price.get('per_second'),tokens_per_second=price.get('tokens_per_second'),tokens_price=price.get('per_token'))
+ return {'spec':MODEL_SPEC,'name':caps.name,'cost_unit':caps.cost_unit,'estimate_5s':txt}
 def payload(p,s,kind):
  if not s['board_approved']:raise ValueError('Approve the current storyboard frame before generating.')
  mode=kind if kind in ('story_baseline','story_control','motion_baseline','motion_control') else 'normal'
@@ -66,7 +81,7 @@ def payload(p,s,kind):
  motion=mode=='motion_control' or (mode=='normal' and bool(s.get('motion_url')))
  image=mode!='story_baseline'; refs=[]
  if image:
-  b=local(s['board']);assert b.is_file();refs.append(('board',b))
+  b=chain_frame(p,s) or local(s['board']);assert b.is_file();refs.append(('board',b))
   if mode not in ('story_baseline','story_control'):
    for id in s.get('reference_ids',[]):
     path=known_image(p,id);asset=next(a for a in p['assets'] if a['id']==id);refs.append((asset.get('role') or asset['name'],path))
@@ -77,6 +92,8 @@ def payload(p,s,kind):
  if s.get('end_state'):prompt+='\nEnding state: '+s['end_state']
  if s.get('transition'):prompt+='\nTransition into next shot: '+s['transition']
  if s.get('feedback'):prompt+='\nReviewer feedback for the next take: '+s['feedback']
+ if p.get('palette'):prompt+='\n'+_craft.palette_line(palette=(str(p['palette'])[:200],))
+ if s.get('negative'):prompt+='\nKeep the frame: '+'; '.join(_craft.rewrite_negatives([str(x)[:120] for x in s['negative'][:8]]))+'.'
  if refs and omni:prompt='Use Image 1 for the shot composition. '+''.join(f'Use Image {i+2} for the approved reference {name}. ' for i,(name,_) in enumerate(refs[1:]))+prompt
  if motion:prompt+=' Use Video 1 for camera movement only, not its objects or appearance.'
  content=[{'type':'text','text':prompt}];bindings=[]
@@ -98,7 +115,7 @@ def payload(p,s,kind):
  # Audit includes exact prompt and reference hashes, but never base64, auth or secret.
  audit=copy.deepcopy(body)
  for c,b in zip([x for x in audit['content'] if x['type']=='image_url'],[x for x in bindings if 'file' in x]):c['image_url']['url']='file:'+b['file']+'#sha256='+b['sha256']
- return body,{'request':audit,'bindings':bindings,'mode':mode}
+ return body,{'request':audit,'bindings':bindings,'mode':mode,'warnings':_craft.reference_warnings(MODEL_SPEC,[{'id':b.get('name',''),'role':b.get('role')} for b in bindings if b.get('file')])}
 def submit(id,kind):
  with LOCK:
   p=read();s=shot(p,id)
@@ -142,7 +159,10 @@ def export_work(eid,snapshot,preview=False):
    if t and (t.get('status')!='succeeded' or sha(path)!=t.get('sha256')):raise ValueError('Approved shot changed or is missing: '+s['id'])
    sources.append({'shot':s['id'],'source':str(path),'sha256':sha(path),'selected':s['selected']});cmd+=['-i',str(path)]
    f.append(f'[{i}:v]fps=24,trim=start_frame={round(start*24)}:end_frame={round(start*24)+s["frames"]},setpts=PTS-STARTPTS,scale={W}:{H}:flags=lanczos,setsar=1,format=yuv420p[v{i}]')
-  cmd+=['-i',snapshot['master']];f.append(''.join(f'[v{i}]' for i in range(len(segs)))+f'concat=n={len(segs)}:v=1:a=0[v]');out=DATA/'exports'/(eid+'.mp4');cmd+=['-filter_complex',';'.join(f),'-map','[v]','-map',f'{len(segs)}:a:0','-t','30','-r','24','-c:v','libx264','-preset','veryfast','-crf','23' if preview else '19','-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)];subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+  cmd+=['-i',snapshot['master']];logo=snapshot.get('logo')
+  if logo:lp=local(logo['file']);cmd+=['-i',str(lp)];f.append(''.join(f'[v{i}]' for i in range(len(segs)))+f'concat=n={len(segs)}:v=1:a=0[vc]');f.append(_craft.logo_filter(logo.get('position','bottom-right'),logo.get('width',240)).replace('[1:v]',f'[{len(segs)+1}:v]').replace('[0:v]','[vc]')+'[v]')
+  else:f.append(''.join(f'[v{i}]' for i in range(len(segs)))+f'concat=n={len(segs)}:v=1:a=0[v]')
+  out=DATA/'exports'/(eid+'.mp4');cmd+=['-filter_complex',';'.join(f),'-map','[v]','-map',f'{len(segs)}:a:0','-t','30','-r','24','-c:v','libx264','-preset','veryfast','-crf','23' if preview else '19','-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)];subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
   z=json.loads(subprocess.check_output([FFPROBE,'-v','error','-show_entries','stream=codec_type,width,height,r_frame_rate,nb_frames:format=duration','-of','json',str(out)]));v=next(x for x in z['streams'] if x['codec_type']=='video')
   if v.get('width')!=W or v.get('height')!=H or v.get('r_frame_rate')!='24/1' or int(v.get('nb_frames',0))!=720 or abs(float(z['format']['duration'])-30)>.001 or not any(x['codec_type']=='audio' for x in z['streams']):raise ValueError('Export failed format or audio-stream check')
   a=subprocess.run([FFMPEG,'-hide_banner','-i',str(out),'-af','volumedetect','-f','null','-'],capture_output=True,text=True,check=True).stderr;m=re.search(r'max_volume:\s*(-?[0-9.]+) dB',a)
@@ -183,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
    if not self.host_ok():raise ValueError('Local access only')
    route=urllib.parse.urlsplit(self.path).path
    if route=='/api/project':
-    p=read();p['key_configured']=bool(os.getenv('ARK_API_KEY') or (ROOT.parents[1]/'.env').is_file());self.reply(200,p);return
+    p=read();p['active_model']=active_model(p);p['key_configured']=bool(os.getenv('ARK_API_KEY') or (ROOT.parents[1]/'.env').is_file());self.reply(200,p);return
    if route=='/media/master':path=Path(read()['master'])
    elif route.startswith('/media/'):path=local(urllib.parse.unquote(route[7:]))
    else:
@@ -222,6 +242,19 @@ class Handler(BaseHTTPRequestHandler):
      changed=any(k in d and str(d[k])[:3000]!=p.get(k,'') for k in ('brand','product','idea','style'))
      for k in ('title','brand','product','idea','style'):
       if k in d:p[k]=str(d[k])[:3000]
+     if 'palette' in d:p['palette']=str(d['palette'])[:200]
+     if 'price' in d:
+      pr=d['price'];ok=isinstance(pr,dict) and all(k in('per_second','tokens_per_second','per_token') and isinstance(v,(int,float)) and v>=0 for k,v in pr.items())
+      if not ok:raise ValueError('Prices must be non-negative numbers: per_second, tokens_per_second, per_token')
+      p['price']=pr
+     if 'logo' in d:
+      lg=d['logo']
+      if lg:
+       a=next((x for x in p['assets'] if x['id']==lg.get('asset')),None)
+       if not a:raise ValueError('Choose an uploaded image for the logo')
+       _craft.logo_filter(lg.get('position','bottom-right'),lg.get('width',240))
+       p['logo']={'file':a['file'],'position':lg.get('position','bottom-right'),'width':int(lg.get('width',240))}
+      else:p.pop('logo',None)
      if changed:
       for s in p['shots']:s['board_approved']=False;s['approved']=False
      event(p,'brief_updated','Creative brief updated; shot approvals reset' if changed else 'Creative brief updated')
@@ -242,6 +275,10 @@ class Handler(BaseHTTPRequestHandler):
      if action=='edit':
       for k in ('action','camera','continuity','motion_url','feedback','start_state','end_state','transition'):
        if k in d:s[k]=str(d[k])[:3000]
+      if 'chain_previous' in d:s['chain_previous']=bool(d['chain_previous'])
+      if 'negative' in d:
+       if not isinstance(d['negative'],list) or len(d['negative'])>8:raise ValueError('Give up to eight constraints')
+       s['negative']=[str(x)[:120] for x in d['negative']]
       if 'source_duration' in d:
        duration=int(d['source_duration'])
        if duration<4 or duration>30 or duration*24<s['frames']:raise ValueError('Invalid source duration for this shot')
