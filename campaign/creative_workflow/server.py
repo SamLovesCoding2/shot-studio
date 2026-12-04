@@ -155,20 +155,22 @@ def approved(p):return all(s['board_approved'] and s['approved'] for s in p['sho
 def export_work(eid,snapshot,preview=False):
  W,H=(1280,720) if preview else (3840,2160)
  try:
-  segs=snapshot['shots'];assert sum(s['frames'] for s in segs)==720 and snapshot['fps']==24
+  segs=snapshot['shots'];FPS=int(snapshot['fps']);TOTAL=sum(s['frames'] for s in segs)
+  if not segs or FPS<1 or TOTAL<1:raise ValueError('The film needs at least one shot and a valid frame rate')
+  if TOTAL!=int(snapshot.get('duration_frames',TOTAL)):raise ValueError('Shot lengths add up to %d frames but the film is set to %s'%(TOTAL,snapshot.get('duration_frames')))
   cmd=[FFMPEG,'-hide_banner','-v','error','-y','-filter_complex_threads','2'];f=[];sources=[]
   for i,s in enumerate(segs):
    t=clip(s,s['selected']) if s['selected']!='original' else None
-   path=local(t['file']) if t else Path(snapshot['master']);start=0 if t else s['start_frame']/24
+   path=local(t['file']) if t else Path(snapshot['master']);start=0 if t else s['start_frame']/FPS
    if t and (t.get('status')!='succeeded' or sha(path)!=t.get('sha256')):raise ValueError('Approved shot changed or is missing: '+s['id'])
    sources.append({'shot':s['id'],'source':str(path),'sha256':sha(path),'selected':s['selected']});cmd+=['-i',str(path)]
-   f.append(f'[{i}:v]fps=24,trim=start_frame={round(start*24)}:end_frame={round(start*24)+s["frames"]},setpts=PTS-STARTPTS,scale={W}:{H}:flags=lanczos,setsar=1,format=yuv420p[v{i}]')
+   f.append(f'[{i}:v]fps={FPS},trim=start_frame={round(start*FPS)}:end_frame={round(start*FPS)+s["frames"]},setpts=PTS-STARTPTS,scale={W}:{H}:flags=lanczos,setsar=1,format=yuv420p[v{i}]')
   cmd+=['-i',snapshot['master']];logo=snapshot.get('logo')
   if logo:lp=local(logo['file']);cmd+=['-i',str(lp)];f.append(''.join(f'[v{i}]' for i in range(len(segs)))+f'concat=n={len(segs)}:v=1:a=0[vc]');f.append(_craft.logo_filter(logo.get('position','bottom-right'),logo.get('width',240)).replace('[1:v]',f'[{len(segs)+1}:v]').replace('[0:v]','[vc]')+'[v]')
   else:f.append(''.join(f'[v{i}]' for i in range(len(segs)))+f'concat=n={len(segs)}:v=1:a=0[v]')
-  out=DATA/'exports'/(eid+'.mp4');cmd+=['-filter_complex',';'.join(f),'-map','[v]','-map',f'{len(segs)}:a:0','-t','30','-r','24','-c:v','libx264','-preset','veryfast','-crf','23' if preview else '19','-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)];subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+  out=DATA/'exports'/(eid+'.mp4');cmd+=['-filter_complex',';'.join(f),'-map','[v]','-map',f'{len(segs)}:a:0','-t',str(TOTAL/FPS),'-r',str(FPS),'-c:v','libx264','-preset','veryfast','-crf','23' if preview else '19','-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)];subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
   z=json.loads(subprocess.check_output([FFPROBE,'-v','error','-show_entries','stream=codec_type,width,height,r_frame_rate,nb_frames:format=duration','-of','json',str(out)]));v=next(x for x in z['streams'] if x['codec_type']=='video')
-  if v.get('width')!=W or v.get('height')!=H or v.get('r_frame_rate')!='24/1' or int(v.get('nb_frames',0))!=720 or abs(float(z['format']['duration'])-30)>.001 or not any(x['codec_type']=='audio' for x in z['streams']):raise ValueError('Export failed format or audio-stream check')
+  if v.get('width')!=W or v.get('height')!=H or v.get('r_frame_rate')!=f'{FPS}/1' or int(v.get('nb_frames',0))!=TOTAL or abs(float(z['format']['duration'])-TOTAL/FPS)>.001 or not any(x['codec_type']=='audio' for x in z['streams']):raise ValueError('Export failed format or audio-stream check')
   a=subprocess.run([FFMPEG,'-hide_banner','-i',str(out),'-af','volumedetect','-f','null','-'],capture_output=True,text=True,check=True).stderr;m=re.search(r'max_volume:\s*(-?[0-9.]+) dB',a)
   if not m or float(m.group(1))<=-50:raise ValueError('Export audio is silent or could not be checked')
   result={'preview':preview,'status':'succeeded','file':str(out.relative_to(DATA)),'sha256':sha(out),'sources':sources,'probe':z,'max_volume_db':float(m.group(1)),'finished':stamp()}
