@@ -70,12 +70,12 @@ def palette_line(kelvin=None, palette=(), contrast=None):
 # --- cost ---
 def estimate_cost(unit, seconds, price=None, tokens_per_second=None, tokens_price=None):
     """Return (amount, text). `unit` comes from the model's capabilities. Prices are the user's own numbers."""
-    if unit == "second" and price is not None:
+    if price is not None:   # a per-second price is the simplest thing to know, so it works for any model
         return seconds * price, f"about {seconds * price:.2f} (your per-second price x {seconds}s)"
     if unit == "token" and tokens_per_second and tokens_price is not None:
         t = tokens_per_second * seconds
         return t * tokens_price, f"about {t:,} tokens, {t * tokens_price:.2f} at your token price"
-    return None, "cost unknown: add this model's price in settings to see an estimate before you submit"
+    return None, "cost unknown: add your price per second in the Brief to see an estimate before you submit"
 
 
 # --- seams: trim dead frames at joins ---

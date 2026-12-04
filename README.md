@@ -53,4 +53,4 @@ Exports left as `running` when the server stops need a manual edit of `project.j
 - **Cost:** the page shows the active model and a 5 second estimate once you add your own prices (`price` on `/api/brief`); otherwise it says the cost is unknown.
 - **Seams:** `craft.trim` cuts the dead frames at clip joins.
 
-Chaining, constraints and the logo are set through the API for now; only the color look and the model label have page controls.
+All of these have controls in the page: color look, logo, logo corner and width, and your price per second in the Brief; chaining and things to keep out of the frame in each shot; and the active model with its cost estimate in the header.

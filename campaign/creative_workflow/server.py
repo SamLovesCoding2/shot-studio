@@ -33,7 +33,11 @@ def native_body(body,record):
 sys.path.insert(0,str(ROOT));
 def stamp():return datetime.datetime.now(datetime.timezone.utc).isoformat()
 def read():
- try:return json.loads(PROJECT.read_text())
+ try:
+  d=json.loads(PROJECT.read_text())
+  if isinstance(d,dict) and isinstance(d.get('studies'),dict):
+   for k in ('storyboard','motion'):d['studies'].setdefault(k,{'status':'not_recorded'})
+  return d
  except FileNotFoundError:raise ValueError('Project file is missing: '+PROJECT.name)
  except json.JSONDecodeError as e:raise ValueError('Project file is corrupt: '+str(e))
 def write(p):

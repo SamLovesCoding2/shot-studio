@@ -24,7 +24,7 @@ class PureTests(unittest.TestCase):
     def test_cost(self):
         self.assertEqual(craft.estimate_cost("second", 5, price=0.1)[0], 0.5)
         self.assertEqual(craft.estimate_cost("token", 5, tokens_per_second=100, tokens_price=0.001)[0], 0.5)
-        self.assertIsNone(craft.estimate_cost("credit", 5)[0])
+        self.assertIsNone(craft.estimate_cost("credit", 5)[0]); self.assertEqual(craft.estimate_cost("token", 5, price=0.2)[0], 1.0)
 
     def test_trim_args(self):
         self.assertEqual(craft.trim_args(24, 6, 1), (0.25, 1 / 24))
