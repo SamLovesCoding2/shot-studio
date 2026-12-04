@@ -1,0 +1,53 @@
+{
+ "_note": "Shape taken from the vendor's public documentation and NOT verified against a live account. Check model name, limits and prices in your own console.",
+ "name": "minimax-hailuo",
+ "capabilities": {
+  "durations": [
+   6,
+   10
+  ],
+  "aspect_ratios": [
+   "16:9"
+  ],
+  "resolutions": [
+   "768p",
+   "1080p"
+  ],
+  "first_frame": true,
+  "last_frame": false,
+  "seed": false
+ },
+ "error_code": {
+  "path": "base_resp.status_code",
+  "ok": 0,
+  "message": "base_resp.status_msg"
+ },
+ "submit": {
+  "url": "https://api.minimax.io/v1/video_generation",
+  "headers": {
+   "Authorization": "Bearer ${MINIMAX_API_KEY}"
+  },
+  "body": {
+   "model": "MiniMax-Hailuo-02",
+   "prompt": "${prompt}",
+   "first_frame_image": "${first_frame}",
+   "duration": "${seconds}",
+   "resolution": "${resolution}"
+  },
+  "task_id": "task_id"
+ },
+ "poll": {
+  "url": "https://api.minimax.io/v1/query/video_generation?task_id=${task_id}",
+  "headers": {
+   "Authorization": "Bearer ${MINIMAX_API_KEY}"
+  },
+  "status": "status",
+  "video_url": "download_url",
+  "error": "base_resp.status_msg",
+  "resolve": {
+   "id": "file_id",
+   "url": "https://api.minimax.io/v1/files/retrieve?file_id=${id}",
+   "video_url": "file.download_url"
+  }
+ }
+}

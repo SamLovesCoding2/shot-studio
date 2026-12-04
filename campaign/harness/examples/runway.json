@@ -1,0 +1,47 @@
+{
+ "_note": "Shape taken from the vendor's public documentation and NOT verified against a live account. Check model name, limits and prices in your own console.",
+ "name": "runway",
+ "capabilities": {
+  "durations": [
+   5,
+   10
+  ],
+  "aspect_ratios": [
+   "16:9",
+   "9:16",
+   "1:1"
+  ],
+  "resolutions": [
+   "720p"
+  ],
+  "first_frame": true,
+  "last_frame": false,
+  "seed": true
+ },
+ "submit": {
+  "url": "https://api.dev.runwayml.com/v1/image_to_video",
+  "headers": {
+   "Authorization": "Bearer ${RUNWAY_API_KEY}",
+   "X-Runway-Version": "2024-11-06"
+  },
+  "body": {
+   "model": "gen4_turbo",
+   "promptImage": "${first_frame}",
+   "promptText": "${prompt}",
+   "ratio": "${width}:${height}",
+   "duration": "${seconds}",
+   "seed": "${seed}"
+  },
+  "task_id": "id"
+ },
+ "poll": {
+  "url": "https://api.dev.runwayml.com/v1/tasks/${task_id}",
+  "headers": {
+   "Authorization": "Bearer ${RUNWAY_API_KEY}",
+   "X-Runway-Version": "2024-11-06"
+  },
+  "status": "status",
+  "video_url": "output.0",
+  "error": "failure"
+ }
+}

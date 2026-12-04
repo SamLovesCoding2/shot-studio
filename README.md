@@ -15,7 +15,17 @@ Shots are described once as a provider-neutral `VideoRequest` (`harness/video_mo
 
 Adapters (`harness/adapters.py`): `seedance` is built in. Any other async HTTP model can be added without code with a JSON config (`harness/examples/generic_example.json`): endpoints, auth from environment variables, body template, and where to find the task id, status and video URL. It also handles APIs that report errors inside an HTTP 200 body. Capability presets for Kling, Runway, Luma, MiniMax and a local Wan are in `PRESETS`.
 
-Status: the neutral layer and adapters are unit tested with fake HTTP. Only Seedance has been used for real; every other preset is from public docs and must be checked against your account. Research and open gaps: `docs/MODEL_RESEARCH.md`. The review server uses Seedance by default. Set `STUDIO_MODEL=seedance:<model-id>` or `STUDIO_MODEL=path/to/adapter.json` to run shots through another model; the server checks the shot against that model's limits and refuses before anything is submitted.
+Ready-made configs for Runway, MiniMax, Kling and Luma are in `campaign/harness/examples/`. Kling's signed-token auth, MiniMax's two-step download and string-or-number fields are handled. Set `STUDIO_MODEL=campaign/harness/examples/runway.json` plus that vendor's key in the environment.
+
+What is proven and what is not:
+
+- **Proven, by test:** the whole path (submit, poll, download, review, chain) runs through the real server against a local stand-in HTTP server for each vendor, using real ffmpeg video. The stand-in answers in the shape each vendor's public docs describe and rejects wrong field types, missing auth and bad values. A chaining test checks that the next shot really receives the previous take's last frame (a blue frame), not the red approved still.
+- **Not proven:** that any vendor still behaves as its docs say. Only Seedance has been used with a live account. Chaining has not been run against a live model. The configs say so in their `_note`. Luma needs public image URLs, so its config is text-only and the studio refuses it for still-driven shots before you pay.
+- A definite rejection (HTTP 400, 401, 403, 404, 413, 415, 422, an error code inside a 200 reply to the submit, or a refused connection) marks the take failed so you can fix and resubmit. A timeout, 408, 409, 425, 429 or 5xx is treated as uncertain and blocks resubmitting until you check the vendor's console, because it may have billed. Tests cover 500, 503, 429 and a hang, and check that an echoed key is redacted.
+
+Research and open gaps: `docs/MODEL_RESEARCH.md`. The review server uses Seedance by default. Set `STUDIO_MODEL=seedance:<model-id>` or a config path to run shots through another model; the server checks the shot against that model's limits and refuses before anything is submitted. Drafts use the cheapest resolution the active model offers.
+
+The film's length, frame rate and shape (for example 30 fps vertical) come from the project, not from fixed values.
 
 ## Run it
 

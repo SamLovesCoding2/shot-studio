@@ -21,7 +21,7 @@ Across every competitor read, none showed a first-class approval gate, locked br
 | Team features, timeline editor, polish | Competitors are ahead (seats, SSO, timelines, plugins). | Gap: single user, local, no timeline. |
 
 ## Honest limits
-- Only Seedance has been run for real. Every other adapter is from public docs.
+- Only Seedance has been run for real. Every other adapter is from public docs and is tested against a local stand-in server, which proves our side of the conversation, not the vendor's.
 - No cross-model benchmark of logo or text fidelity exists, so none of this is measured. The studies feature is how we would measure it.
 - Reddit and X evidence was unreachable; community evidence is forum and blog based.
 

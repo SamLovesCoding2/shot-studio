@@ -22,7 +22,10 @@ TLS = ssl.create_default_context(cafile="/etc/ssl/cert.pem" if Path("/etc/ssl/ce
 
 
 class ProviderError(RuntimeError):
-    pass
+    """rejected=True means the provider definitely did not accept the work (safe to fix and resubmit)."""
+    def __init__(self, message="", rejected=False):
+        super().__init__(message)
+        self.rejected = rejected
 
 
 def api_key():
@@ -59,7 +62,7 @@ def call(url, body=None, timeout=120):
                 msg = f"{err.get('code', '')}: {err.get('message', '')}"
             except Exception:
                 msg = "see provider console"
-            raise ProviderError(f"ModelArk HTTP {exc.code} {msg}".replace(key, "[REDACTED]"))
+            raise ProviderError(f"ModelArk HTTP {exc.code} {msg}".replace(key, "[REDACTED]"), rejected=exc.code == 400)
         except (URLError, TimeoutError) as exc:
             if i + 1 < attempts:
                 time.sleep(2 ** i)

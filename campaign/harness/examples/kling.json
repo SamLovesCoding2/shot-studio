@@ -1,0 +1,51 @@
+{
+ "_note": "Shape taken from the vendor's public documentation and NOT verified against a live account. Check model name, limits and prices in your own console. Kling signs each request from an access key and secret (handled with the JWT header).",
+ "name": "kling",
+ "capabilities": {
+  "min_seconds": 5,
+  "max_seconds": 10,
+  "durations": [
+   5,
+   10
+  ],
+  "aspect_ratios": [
+   "16:9",
+   "9:16",
+   "1:1"
+  ],
+  "resolutions": [
+   "720p"
+  ],
+  "first_frame": true,
+  "last_frame": false,
+  "seed": false
+ },
+ "error_code": {
+  "path": "code",
+  "ok": 0,
+  "message": "message"
+ },
+ "submit": {
+  "url": "https://api.klingai.com/v1/videos/image2video",
+  "headers": {
+   "Authorization": "${JWT:KLING_ACCESS_KEY:KLING_SECRET_KEY}"
+  },
+  "body": {
+   "model_name": "kling-v2-master",
+   "image": "${first_frame}",
+   "prompt": "${prompt}",
+   "duration": "${seconds|str}",
+   "aspect_ratio": "${aspect_ratio}"
+  },
+  "task_id": "data.task_id"
+ },
+ "poll": {
+  "url": "https://api.klingai.com/v1/videos/image2video/${task_id}",
+  "headers": {
+   "Authorization": "${JWT:KLING_ACCESS_KEY:KLING_SECRET_KEY}"
+  },
+  "status": "data.task_status",
+  "video_url": "data.task_result.videos.0.url",
+  "error": "data.task_status_msg"
+ }
+}

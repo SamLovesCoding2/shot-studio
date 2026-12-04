@@ -12,16 +12,20 @@ public docs (see docs/MODEL_RESEARCH.md) and must be checked against your accoun
 """
 import json
 import re
+import socket
 from pathlib import Path
 
 from . import providers
 from .video_models import Capabilities
 
+# HTTP codes that mean the vendor definitely did not take the job. 408/409/425/429/5xx stay "uncertain".
+REJECTED_CODES = {400, 401, 403, 404, 413, 415, 422}
+
 STATUS = {
     "queued": "queued", "pending": "queued", "submitted": "queued", "throttled": "queued", "dreaming": "queued",
     "running": "running", "processing": "running", "in_progress": "running",
-    "succeeded": "succeeded", "success": "succeeded", "completed": "succeeded", "done": "succeeded",
-    "failed": "failed", "fail": "failed", "error": "failed", "cancelled": "failed", "canceled": "failed", "expired": "failed",
+    "succeeded": "succeeded", "succeed": "succeeded", "success": "succeeded", "completed": "succeeded", "done": "succeeded",
+    "failed": "failed", "fail": "failed", "error": "failed", "cancelled": "failed", "blocked": "failed", "rejected": "failed", "moderated": "failed", "canceled": "failed", "expired": "failed",
 }
 
 
@@ -100,6 +104,32 @@ class SeedanceAdapter(Adapter):
                 "error": json.dumps(err)[:300] if err else None, "raw": r}
 
 
+def _jwt(access_env, secret_env):
+    """Short-lived HS256 token, for APIs (Kling) that sign each request from an access key and secret."""
+    import base64, hmac, hashlib, os, time
+
+    def part(o):
+        return base64.urlsafe_b64encode(json.dumps(o, separators=(",", ":")).encode()).rstrip(b"=")
+    ak, sk = os.getenv(access_env), os.getenv(secret_env)
+    if not ak or not sk:
+        raise providers.ProviderError(f"Set {access_env} and {secret_env} in the environment before a live request.")
+    now = int(time.time())
+    msg = part({"alg": "HS256", "typ": "JWT"}) + b"." + part({"iss": ak, "exp": now + 1800, "nbf": now - 5})
+    sig = base64.urlsafe_b64encode(hmac.new(sk.encode(), msg, hashlib.sha256).digest()).rstrip(b"=")
+    return (msg + b"." + sig).decode()
+
+
+def pixel_size(aspect, resolution):
+    """('16:9','720p') -> (1280, 720); portrait keeps the short side: ('9:16','720p') -> (720, 1280)."""
+    try:
+        short = int(str(resolution).rstrip("p"))
+        w, h = (float(x) for x in aspect.split(":"))
+    except (AttributeError, ValueError):
+        return None, None
+    a = w / h
+    return (round(short * a / 2) * 2, short) if a >= 1 else (short, round(short / a / 2) * 2)
+
+
 def _dig(obj, path):
     """Read 'a.b.0.c' style paths from nested JSON."""
     for part in path.split("."):
@@ -127,22 +157,41 @@ class GenericAdapter(Adapter):
     def __init__(self, config, http=None):
         self.cfg = config
         self.caps = Capabilities(name=config["name"], **config.get("capabilities", {}))
-        self.http = http or self._http
+        t = config.get("timeout", 120)
+        self.http = http or (lambda m, u, h, b=None: self._http(m, u, h, b, timeout=t))
 
     @staticmethod
-    def _http(method, url, headers, body=None, timeout=120):
+    def _http(method, url, headers, body=None, timeout=120):  # timeout is overridden by cfg['timeout'] in __init__
+        from urllib.error import HTTPError, URLError
         from urllib.request import Request, urlopen
         req = Request(url, method=method, headers={"Content-Type": "application/json", **headers},
                       data=json.dumps(body).encode() if body is not None else None)
-        with urlopen(req, timeout=timeout, context=providers.TLS) as r:
-            return json.load(r)
+        secrets = [v.split()[-1] for v in headers.values() if len(v.split()[-1]) > 6]
+        try:
+            with urlopen(req, timeout=timeout, context=providers.TLS) as r:
+                return json.load(r)
+        except HTTPError as exc:
+            try:
+                text = exc.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                text = ""
+            for s in secrets:
+                text = text.replace(s, "[REDACTED]")
+            # 4xx (except a gateway timeout style 408) means the work was not accepted: safe to fix and resubmit.
+            raise providers.ProviderError(f"HTTP {exc.code} from the model API: {text}", rejected=exc.code in REJECTED_CODES)
+        except (URLError, TimeoutError, OSError) as exc:
+            why = getattr(exc, "reason", exc)
+            if isinstance(why, (ConnectionRefusedError, socket.gaierror)):  # never connected: nothing was sent
+                raise providers.ProviderError("Could not connect to the model API; nothing was sent.", rejected=True)
+            raise providers.ProviderError(f"Could not reach the model API ({type(exc).__name__}). It may or may not have received the request.")
 
     @staticmethod
     def _fill(value, fields):
         if isinstance(value, str):
-            m = re.fullmatch(r"\$\{(\w+)\}", value)
+            m = re.fullmatch(r"\$\{(\w+)(\|str)?\}", value)
             if m and m.group(1) in fields:
-                return fields[m.group(1)]
+                v = fields[m.group(1)]
+                return str(v) if m.group(2) and v is not None else v  # ${name|str} forces a string
             return re.sub(r"\$\{(\w+)\}", lambda m: str(fields.get(m.group(1), m.group(0))), value)
         if isinstance(value, dict):
             return {k: GenericAdapter._fill(v, fields) for k, v in value.items() if GenericAdapter._fill(v, fields) is not None}
@@ -154,6 +203,10 @@ class GenericAdapter(Adapter):
         import os
         out = {}
         for k, v in self.cfg[section].get("headers", {}).items():
+            if v.startswith("${JWT:"):
+                out[k] = "Bearer " + _jwt(*re.fullmatch(r"\$\{JWT:(\w+):(\w+)\}", v).groups())
+                continue
+
             def env(m):
                 val = os.getenv(m.group(1))
                 if val is None:
@@ -163,7 +216,8 @@ class GenericAdapter(Adapter):
         return out
 
     def build(self, req):
-        fields = {"prompt": req.prompt, "seconds": req.seconds, "aspect_ratio": req.aspect_ratio, "resolution": req.resolution,
+        pw, ph = pixel_size(req.aspect_ratio, req.resolution)
+        fields = {"width": pw, "height": ph, "prompt": req.prompt, "seconds": req.seconds, "aspect_ratio": req.aspect_ratio, "resolution": req.resolution,
                   "seed": req.seed, "audio": req.audio, "negative": "; ".join(req.negative) or None,
                   "first_frame": providers.data_url(req.first_frame) if req.first_frame else None,
                   "last_frame": providers.data_url(req.last_frame) if req.last_frame else None,
@@ -174,22 +228,26 @@ class GenericAdapter(Adapter):
     def submit(self, body):
         s = self.cfg["submit"]
         reply = self.http("POST", s["url"], self._headers("submit"), body)
-        self._check(reply)
+        self._check(reply, submit=True)
         tid = _dig(reply, s["task_id"])
         if not tid:
             raise providers.ProviderError("Provider accepted the request but returned no task id; check its console before resubmitting.")
         return str(tid)
 
-    def _check(self, reply):
+    def _check(self, reply, submit=False):
         code = self.cfg.get("error_code")  # e.g. {"path": "base_resp.status_code", "ok": 0} for APIs that answer errors with HTTP 200
         if code and _dig(reply, code["path"]) not in (code["ok"], None):
-            raise providers.ProviderError(f"Provider error {_dig(reply, code['path'])}: {_dig(reply, code.get('message', 'x')) or ''}"[:300])
+            raise providers.ProviderError(f"Provider error {_dig(reply, code['path'])}: {_dig(reply, code.get('message', 'x')) or ''}"[:300], rejected=submit)
 
     def poll(self, task_id):
         p = self.cfg["poll"]
         reply = self.http("GET", self._fill(p["url"], {"task_id": task_id}), self._headers("poll"))
         self._check(reply)
-        return {"status": norm_status(_dig(reply, p["status"])), "video_url": _dig(reply, p["video_url"]),
+        status, url = norm_status(_dig(reply, p["status"])), _dig(reply, p["video_url"])
+        r = p.get("resolve")  # some APIs (MiniMax) return a file id; a second call turns it into a download URL
+        if status == "succeeded" and not url and r and _dig(reply, r["id"]):
+            url = _dig(self.http("GET", self._fill(r["url"], {"id": _dig(reply, r["id"])}), self._headers("poll")), r["video_url"])
+        return {"status": status, "video_url": url,
                 "error": _dig(reply, p["error"]) if p.get("error") else None, "raw": reply}
 
 

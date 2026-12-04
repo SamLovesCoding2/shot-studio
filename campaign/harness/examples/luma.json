@@ -1,0 +1,49 @@
+{
+ "_note": "Shape taken from the vendor's public documentation and NOT verified against a live account. Check model name, limits and prices in your own console. Luma wants public image URLs, not embedded images, so this config is text-to-video only.",
+ "name": "luma-ray2",
+ "capabilities": {
+  "durations": [
+   5,
+   9
+  ],
+  "aspect_ratios": [
+   "16:9",
+   "9:16",
+   "1:1",
+   "4:3",
+   "3:4",
+   "21:9"
+  ],
+  "resolutions": [
+   "540p",
+   "720p",
+   "1080p"
+  ],
+  "first_frame": false,
+  "last_frame": false,
+  "seed": false
+ },
+ "submit": {
+  "url": "https://api.lumalabs.ai/dream-machine/v1/generations",
+  "headers": {
+   "Authorization": "Bearer ${LUMA_API_KEY}"
+  },
+  "body": {
+   "model": "ray-2",
+   "prompt": "${prompt}",
+   "aspect_ratio": "${aspect_ratio}",
+   "resolution": "${resolution}",
+   "duration": "${seconds}s"
+  },
+  "task_id": "id"
+ },
+ "poll": {
+  "url": "https://api.lumalabs.ai/dream-machine/v1/generations/${task_id}",
+  "headers": {
+   "Authorization": "Bearer ${LUMA_API_KEY}"
+  },
+  "status": "state",
+  "video_url": "assets.video",
+  "error": "failure_reason"
+ }
+}

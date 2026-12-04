@@ -23,7 +23,7 @@ def native_body(body,record):
  """Turn the studio's internal request into the selected model's own body, after checking its limits."""
  imgs=[b for b in record['bindings'] if b.get('file') and b['role'] in ('first_frame','reference_image')]
  paths=[str(DATA/b['file']) for b in imgs]
- first=paths[0] if body.get('ratio')=='adaptive' and paths else None
+ ff=[str(DATA/b['file']) for b in imgs if b['role']=='first_frame'];first=ff[0] if ff else None
  req=_vm.VideoRequest(prompt=body['content'][0]['text'],seconds=body['duration'],aspect_ratio=body['ratio'] if body['ratio']!='adaptive' else '16:9',
   resolution=body['resolution'],first_frame=first,reference_images=tuple(paths) if not first else (),
   reference_video=next((b['url'] for b in record['bindings'] if b.get('role')=='reference_video' and b.get('url')),None),audio=body.get('generate_audio',False),seed=body.get('seed'))
@@ -40,6 +40,27 @@ def read():
   return d
  except FileNotFoundError:raise ValueError('Project file is missing: '+PROJECT.name)
  except json.JSONDecodeError as e:raise ValueError('Project file is corrupt: '+str(e))
+def fps_of(p):
+ try:return max(1,int(float(p.get('fps',24))))
+ except (TypeError,ValueError):return 24
+def draft_resolution():
+ # Drafts use the cheapest resolution the active model offers (480p on Seedance).
+ caps=ADAPTER.caps if ADAPTER else _adapters.PRESETS['seedance-2.5']
+ if not caps.resolutions:return '480p'
+ num=lambda r:int(''.join(c for c in str(r) if c.isdigit()) or 10**9)
+ return min(caps.resolutions,key=num)
+def ratio_of(p):
+ # Nearest standard ratio to the project's width/height.
+ try:a=float(p['width'])/float(p['height'])
+ except (KeyError,TypeError,ValueError,ZeroDivisionError):return '16:9'
+ std={'21:9':21/9,'16:9':16/9,'4:3':4/3,'1:1':1.0,'3:4':3/4,'9:16':9/16}
+ return min(std,key=lambda k:abs(std[k]-a))
+def out_size(p,preview):
+ # Keep the project's own aspect ratio; 720p preview, 2160p final, even pixel counts.
+ try:w=float(p.get('width'));h=float(p.get('height'));a=w/h if w>0 and h>0 else 16/9
+ except (TypeError,ValueError):a=16/9
+ H=720 if preview else 2160;W=int(round(H*a/2))*2
+ return W,H
 def write(p):
  tmp=PROJECT.with_name(PROJECT.name+'.'+uuid.uuid4().hex+'.tmp')
  try:
@@ -113,8 +134,8 @@ def payload(p,s,kind):
   content.append({'type':'video_url','video_url':{'url':s['motion_url']},'role':'reference_video'});bindings.append({'name':'motion','url':s['motion_url'],'role':'reference_video'})
  duration=int(s.get('source_duration',5))
  if duration<4 or duration>30:raise ValueError('Draft source duration must be between 4 and 30 seconds; check model availability before submission.')
- if duration*24<s['frames']:raise ValueError('Draft duration is shorter than the selected edit segment.')
- body={'model':'dreamina-seedance-2-5-260628','content':content,'ratio':('adaptive' if refs and not omni else '16:9'),'resolution':'480p','duration':duration,'generate_audio':False,'draft':True,'seed':int(s.get('seed',15432))}
+ if duration*fps_of(p)<s['frames']:raise ValueError('Draft duration is shorter than the selected edit segment.')
+ body={'model':'dreamina-seedance-2-5-260628','content':content,'ratio':('adaptive' if refs and not omni and not ADAPTER else ratio_of(p)),'resolution':draft_resolution(),'duration':duration,'generate_audio':False,'draft':True,'seed':int(s.get('seed',15432))}
  if omni:body['omni_reference_task_type']='reference'
  # Audit includes exact prompt and reference hashes, but never base64, auth or secret.
  audit=copy.deepcopy(body)
@@ -125,13 +146,13 @@ def submit(id,kind):
   p=read();s=shot(p,id)
   if not s:raise ValueError('Unknown shot')
   if any(t['status'] in ('submitting','submitted','running','queued','submit_unknown') for t in s['takes']):raise ValueError('A submission is pending or uncertain. Check it before submitting another.')
-  body,record=payload(p,s,kind);native=native_body(body,record) if ADAPTER else None;rid=f"{id}-{int(time.time()*1000)}";run=DATA/'runs'/rid;run.mkdir();(run/'request.json').write_text(json.dumps(record,indent=2)+'\n')
-  take={'id':rid,'status':'submitting','mode':record['mode'],'created':stamp(),'request_file':str((run/'request.json').relative_to(DATA)),'prompt':body['content'][0]['text'],'seed':body['seed'],'resolution':'480p','decision':'pending','file':None,'task_id':None};s['takes'].append(take);event(p,'submit_started',rid);write(p)
+  body,record=payload(p,s,kind);native=native_body(body,record) if ADAPTER else None;rid=f"{id}-{int(time.time()*1000)}";run=DATA/'runs'/rid;run.mkdir(parents=True);(run/'request.json').write_text(json.dumps(record,indent=2)+'\n')
+  take={'id':rid,'status':'submitting','mode':record['mode'],'created':stamp(),'request_file':str((run/'request.json').relative_to(DATA)),'prompt':body['content'][0]['text'],'seed':body['seed'],'resolution':body['resolution'],'decision':'pending','file':None,'task_id':None};s['takes'].append(take);event(p,'submit_started',rid);write(p)
  try:result=provider.submit_video(native if native is not None else body)
  except Exception as e:
   with LOCK:
-   p=read();t=clip(shot(p,id),rid);t.update(status=('failed' if 'ModelArk HTTP 400' in str(e) else 'submit_unknown'),error=str(e));event(p,'submission_failed' if t['status']=='failed' else 'submission_uncertain',rid);write(p)
-  raise ValueError(('Provider rejected the request: ' if 'ModelArk HTTP 400' in str(e) else 'Submission outcome uncertain. Check ModelArk before retrying: ')+str(e))
+   p=read();t=clip(shot(p,id),rid);t.update(status=('failed' if getattr(e,'rejected',False) else 'submit_unknown'),error=str(e));event(p,'submission_failed' if t['status']=='failed' else 'submission_uncertain',rid);write(p)
+  raise ValueError(('Provider rejected the request: ' if getattr(e,'rejected',False) else 'Submission outcome uncertain. Check the provider console before retrying: ')+str(e))
  with LOCK:
   p=read();t=clip(shot(p,id),rid);t.update(status='submitted',task_id=result['id']);event(p,'submitted',rid);write(p)
  return {'id':rid,'task_id':result['id']}
@@ -153,7 +174,7 @@ def poll(id,rid):
  return t
 def approved(p):return all(s['board_approved'] and s['approved'] for s in p['shots'])
 def export_work(eid,snapshot,preview=False):
- W,H=(1280,720) if preview else (3840,2160)
+ W,H=out_size(snapshot,preview)
  try:
   segs=snapshot['shots'];FPS=int(snapshot['fps']);TOTAL=sum(s['frames'] for s in segs)
   if not segs or FPS<1 or TOTAL<1:raise ValueError('The film needs at least one shot and a valid frame rate')
@@ -209,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
    if not self.host_ok():raise ValueError('Local access only')
    route=urllib.parse.urlsplit(self.path).path
    if route=='/api/project':
-    p=read();p['active_model']=active_model(p);p['key_configured']=bool(os.getenv('ARK_API_KEY') or (ROOT.parents[1]/'.env').is_file());self.reply(200,p);return
+    p=read();p['active_model']=active_model(p);p['export_size']={'preview':out_size(p,True),'final':out_size(p,False)};p['key_configured']=bool(os.getenv('ARK_API_KEY') or (ROOT.parents[1]/'.env').is_file());self.reply(200,p);return
    if route=='/media/master':path=Path(read()['master'])
    elif route.startswith('/media/'):path=local(urllib.parse.unquote(route[7:]))
    else:
@@ -287,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
        s['negative']=[str(x)[:120] for x in d['negative']]
       if 'source_duration' in d:
        duration=int(d['source_duration'])
-       if duration<4 or duration>30 or duration*24<s['frames']:raise ValueError('Invalid source duration for this shot')
+       if duration<4 or duration>30 or duration*fps_of(p)<s['frames']:raise ValueError('Invalid source duration for this shot')
        s['source_duration']=duration
       if 'reference_ids' in d:
        if not isinstance(d['reference_ids'],list) or len(d['reference_ids'])>4:raise ValueError('Choose at most four references')
