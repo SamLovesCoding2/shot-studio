@@ -55,12 +55,38 @@ def ratio_of(p):
  except (KeyError,TypeError,ValueError,ZeroDivisionError):return '16:9'
  std={'21:9':21/9,'16:9':16/9,'4:3':4/3,'1:1':1.0,'3:4':3/4,'9:16':9/16}
  return min(std,key=lambda k:abs(std[k]-a))
+SHAPES={'16:9':(1920,1080),'9:16':(1080,1920),'1:1':(1080,1080),'4:3':(1440,1080),'21:9':(2560,1080)}
 def out_size(p,preview):
- # Keep the project's own aspect ratio; 720p preview, 2160p final, even pixel counts.
+ # Keep the project's own aspect ratio. The short side is 720 for a preview, else the chosen delivery quality (1080 or 2160).
  try:w=float(p.get('width'));h=float(p.get('height'));a=w/h if w>0 and h>0 else 16/9
  except (TypeError,ValueError):a=16/9
- H=720 if preview else 2160;W=int(round(H*a/2))*2
- return W,H
+ try:short=720 if preview else int(p.get('final_short') or 2160)
+ except (TypeError,ValueError):short=2160
+ if a>=1:return int(round(short*a/2))*2,short
+ return short,int(round(short/a/2))*2
+def scratch(p):return not p.get('master')  # no existing film: shots are created here and the film is built from takes
+def reflow(p):
+ """Recompute frame positions after shots are added, removed, moved or the frame rate changes (only for projects with no master)."""
+ f=fps_of(p);start=0
+ for x in p['shots']:
+  x['frames']=max(1,round(float(x.get('seconds',x['frames']/f))*f));x['start_frame']=start;start+=x['frames']
+ p['duration_frames']=str(start)
+def reapprove(p,chained_only=False):
+ """Approvals of takes depend on timing, shape and neighbours; when those change, a human must look again."""
+ for x in p['shots']:
+  if not chained_only or x.get('chain_previous'):x['approved']=False
+def recover(p):
+ """After a restart: nothing can still be in flight in this process, so say honestly what is unknown."""
+ n=0
+ for sh in p.get('shots',[]):
+  for t in sh.get('takes',[]):
+   if t.get('status')=='submitting':
+    t.update(status='submit_unknown',error='The server stopped before this submission was confirmed. The provider may have accepted and billed it: check its console, then resolve it here.');n+=1
+ for e in p.get('exports',[]):
+  if e.get('status')=='running':e.update(status='failed',error='Interrupted by a restart. Start the export again.',finished=stamp());n+=1
+ return n
+def ensure_dirs():
+ for d in ('uploads','runs','exports','chain'):(DATA/d).mkdir(parents=True,exist_ok=True)
 def write(p):
  tmp=PROJECT.with_name(PROJECT.name+'.'+uuid.uuid4().hex+'.tmp')
  try:
@@ -106,6 +132,7 @@ def payload(p,s,kind):
  motion=mode=='motion_control' or (mode=='normal' and bool(s.get('motion_url')))
  image=mode!='story_baseline'; refs=[]
  if image:
+  if not s.get('board'):raise ValueError('Add a storyboard image to this shot first.')
   b=chain_frame(p,s) or local(s['board']);assert b.is_file();refs.append(('board',b))
   if mode not in ('story_baseline','story_control'):
    for id in s.get('reference_ids',[]):
@@ -151,7 +178,9 @@ def submit(id,kind):
  try:result=provider.submit_video(native if native is not None else body)
  except Exception as e:
   with LOCK:
-   p=read();t=clip(shot(p,id),rid);t.update(status=('failed' if getattr(e,'rejected',False) else 'submit_unknown'),error=str(e));event(p,'submission_failed' if t['status']=='failed' else 'submission_uncertain',rid);write(p)
+   p=read();t=clip(shot(p,id),rid)
+   if t['status']=='submitting':t.update(status=('failed' if getattr(e,'rejected',False) else 'submit_unknown'),error=str(e))
+   event(p,'submission_failed' if t['status']=='failed' else 'submission_uncertain',rid);write(p)
   raise ValueError(('Provider rejected the request: ' if getattr(e,'rejected',False) else 'Submission outcome uncertain. Check the provider console before retrying: ')+str(e))
  with LOCK:
   p=read();t=clip(shot(p,id),rid);t.update(status='submitted',task_id=result['id']);event(p,'submitted',rid);write(p)
@@ -182,19 +211,27 @@ def export_work(eid,snapshot,preview=False):
   cmd=[FFMPEG,'-hide_banner','-v','error','-y','-filter_complex_threads','2'];f=[];sources=[]
   for i,s in enumerate(segs):
    t=clip(s,s['selected']) if s['selected']!='original' else None
+   if not t and not snapshot.get('master'):raise ValueError('Shot %s has no take yet and this project has no master film. Generate and approve a take first.'%s['id'])
    path=local(t['file']) if t else Path(snapshot['master']);start=0 if t else s['start_frame']/FPS
    if t and (t.get('status')!='succeeded' or sha(path)!=t.get('sha256')):raise ValueError('Approved shot changed or is missing: '+s['id'])
+   if t:
+    dur=float(subprocess.check_output([FFPROBE,'-v','error','-show_entries','format=duration','-of','csv=p=0',str(path)]).decode().strip() or 0)
+    if dur*FPS<s['frames']-0.5:raise ValueError('The take for shot %s is %.1fs but the shot is %.1fs. Generate a longer take or shorten the shot.'%(s['id'],dur,s['frames']/FPS))
    sources.append({'shot':s['id'],'source':str(path),'sha256':sha(path),'selected':s['selected']});cmd+=['-i',str(path)]
-   f.append(f'[{i}:v]fps={FPS},trim=start_frame={round(start*FPS)}:end_frame={round(start*FPS)+s["frames"]},setpts=PTS-STARTPTS,scale={W}:{H}:flags=lanczos,setsar=1,format=yuv420p[v{i}]')
-  cmd+=['-i',snapshot['master']];logo=snapshot.get('logo')
+   f.append(f'[{i}:v]fps={FPS},trim=start_frame={round(start*FPS)}:end_frame={round(start*FPS)+s["frames"]},setpts=PTS-STARTPTS,scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1,format=yuv420p[v{i}]')
+  # Soundtrack: an uploaded audio file wins, else the master film's own audio, else a silent track (clearly recorded as such).
+  if snapshot.get('audio'):asrc='asset';cmd+=['-i',str(local(snapshot['audio']['file']))]
+  elif snapshot.get('master'):asrc='master';cmd+=['-i',snapshot['master']]
+  else:asrc='silent';cmd+=['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']
+  f.append(f'[{len(segs)}:a]apad,atrim=duration={TOTAL/FPS},asetpts=PTS-STARTPTS[a]');logo=snapshot.get('logo')
   if logo:lp=local(logo['file']);cmd+=['-i',str(lp)];f.append(''.join(f'[v{i}]' for i in range(len(segs)))+f'concat=n={len(segs)}:v=1:a=0[vc]');f.append(_craft.logo_filter(logo.get('position','bottom-right'),logo.get('width',240)).replace('[1:v]',f'[{len(segs)+1}:v]').replace('[0:v]','[vc]')+'[v]')
   else:f.append(''.join(f'[v{i}]' for i in range(len(segs)))+f'concat=n={len(segs)}:v=1:a=0[v]')
-  out=DATA/'exports'/(eid+'.mp4');cmd+=['-filter_complex',';'.join(f),'-map','[v]','-map',f'{len(segs)}:a:0','-t',str(TOTAL/FPS),'-r',str(FPS),'-c:v','libx264','-preset','veryfast','-crf','23' if preview else '19','-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)];subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+  out=DATA/'exports'/(eid+'.mp4');cmd+=['-filter_complex',';'.join(f),'-map','[v]','-map','[a]','-t',str(TOTAL/FPS),'-r',str(FPS),'-c:v','libx264','-preset','veryfast','-crf','23' if preview else '19','-c:a','aac','-b:a','192k','-movflags','+faststart',str(out)];subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
   z=json.loads(subprocess.check_output([FFPROBE,'-v','error','-show_entries','stream=codec_type,width,height,r_frame_rate,nb_frames:format=duration','-of','json',str(out)]));v=next(x for x in z['streams'] if x['codec_type']=='video')
   if v.get('width')!=W or v.get('height')!=H or v.get('r_frame_rate')!=f'{FPS}/1' or int(v.get('nb_frames',0))!=TOTAL or abs(float(z['format']['duration'])-TOTAL/FPS)>.001 or not any(x['codec_type']=='audio' for x in z['streams']):raise ValueError('Export failed format or audio-stream check')
   a=subprocess.run([FFMPEG,'-hide_banner','-i',str(out),'-af','volumedetect','-f','null','-'],capture_output=True,text=True,check=True).stderr;m=re.search(r'max_volume:\s*(-?[0-9.]+) dB',a)
-  if not m or float(m.group(1))<=-50:raise ValueError('Export audio is silent or could not be checked')
-  result={'preview':preview,'status':'succeeded','file':str(out.relative_to(DATA)),'sha256':sha(out),'sources':sources,'probe':z,'max_volume_db':float(m.group(1)),'finished':stamp()}
+  if asrc!='silent' and (not m or float(m.group(1))<=-50):raise ValueError('Export audio is silent or could not be checked')
+  result={'preview':preview,'status':'succeeded','file':str(out.relative_to(DATA)),'sha256':sha(out),'sources':sources,'probe':z,'audio_source':asrc,'max_volume_db':float(m.group(1)) if m else None,'finished':stamp()}
  except subprocess.CalledProcessError as e:
   tail=(e.stderr.decode(errors='replace') if isinstance(e.stderr,bytes) else (e.stderr or '')).strip().splitlines()
   result={'status':'failed','error':'ffmpeg stopped (exit %s): %s'%(e.returncode,tail[-1][:160] if tail else 'no message; the job was probably killed or interrupted'),'finished':stamp()}
@@ -231,7 +268,10 @@ class Handler(BaseHTTPRequestHandler):
    route=urllib.parse.urlsplit(self.path).path
    if route=='/api/project':
     p=read();p['active_model']=active_model(p);p['export_size']={'preview':out_size(p,True),'final':out_size(p,False)};p['key_configured']=bool(os.getenv('ARK_API_KEY') or (ROOT.parents[1]/'.env').is_file());self.reply(200,p);return
-   if route=='/media/master':path=Path(read()['master'])
+   if route=='/media/master':
+    mp=read().get('master')
+    if not mp:self.reply(404,{'error':'This project has no master film.'});return
+    path=Path(mp)
    elif route.startswith('/media/'):path=local(urllib.parse.unquote(route[7:]))
    else:
     path=(ROOT/'static'/('index.html' if route=='/' else route.lstrip('/'))).resolve()
@@ -270,6 +310,28 @@ class Handler(BaseHTTPRequestHandler):
      for k in ('title','brand','product','idea','style'):
       if k in d:p[k]=str(d[k])[:3000]
      if 'palette' in d:p['palette']=str(d['palette'])[:200]
+     if d.get('shape'):
+      if d['shape'] not in SHAPES:raise ValueError('Shape must be one of: '+', '.join(SHAPES))
+      new=tuple(str(v) for v in SHAPES[d['shape']])
+      if (p.get('width'),p.get('height'))!=new:
+       if not scratch(p):raise ValueError('The film shape is fixed by the master film.')
+       p['width'],p['height']=new;reapprove(p)
+     if d.get('quality'):
+      if d['quality'] not in ('1080p','4k'):raise ValueError('Quality must be 1080p or 4k')
+      p['final_short']=1080 if d['quality']=='1080p' else 2160
+     if d.get('fps'):
+      try:nf=int(d['fps'])
+      except (TypeError,ValueError):raise ValueError('Frame rate must be 24, 25 or 30')
+      if nf not in (24,25,30):raise ValueError('Frame rate must be 24, 25 or 30')
+      if nf!=fps_of(p):
+       if not scratch(p):raise ValueError('The frame rate is fixed by the master film.')
+       p['fps']=str(nf);reflow(p);reapprove(p)
+     if 'audio' in d:
+      if d['audio']:
+       a=next((x for x in p['assets'] if x['id']==d['audio']),None)
+       if not a or a['kind']!='audio':raise ValueError('Choose an uploaded audio file for the soundtrack')
+       p['audio']={'file':a['file'],'name':a['name']}
+      else:p.pop('audio',None)
      if 'price' in d:
       pr=d['price'];ok=isinstance(pr,dict) and all(k in('per_second','tokens_per_second','per_token') and isinstance(v,(int,float)) and v>=0 for k,v in pr.items())
       if not ok:raise ValueError('Prices must be non-negative numbers: per_second, tokens_per_second, per_token')
@@ -285,6 +347,18 @@ class Handler(BaseHTTPRequestHandler):
      if changed:
       for s in p['shots']:s['board_approved']=False;s['approved']=False
      event(p,'brief_updated','Creative brief updated; shot approvals reset' if changed else 'Creative brief updated')
+    elif route=='/api/shots':
+     if not scratch(p):raise ValueError('This project is built from a master film, so its shots follow that film. Start a new project to add shots.')
+     if len(p['shots'])>=60:raise ValueError('At most 60 shots per project.')
+     try:secs=int(d.get('seconds',5))
+     except (TypeError,ValueError):raise ValueError('Seconds must be a whole number from 1 to 30.')
+     if not 1<=secs<=30:raise ValueError('Seconds must be a whole number from 1 to 30.')
+     title=str(d.get('title','')).strip()[:120] or 'Shot %d'%(len(p['shots'])+1)
+     n=1+max([int(re.sub(r'\D','',x['id']) or 0) for x in p['shots']]+[0]);sid='S%02d'%n
+     board=''
+     if d.get('board_asset'):board=str(known_image(p,d['board_asset']).relative_to(DATA))
+     p['shots'].append({'id':sid,'title':title,'seconds':secs,'frames':secs*fps_of(p),'start_frame':0,'action':str(d.get('action',''))[:3000],'camera':str(d.get('camera',''))[:3000],'continuity':'','board':board,'board_approved':False,'approved':False,'selected':'original','takes':[],'reference_ids':[],'source_duration':max(4,secs),'start_state':'','end_state':'','transition':'','motion_url':'','feedback':''})
+     reflow(p);event(p,'shot_added',sid)
     elif route=='/api/upload':
      name=Path(str(d.get('name','file'))).name;ext=Path(name).suffix.lower();kind='image' if ext in ('.png','.jpg','.jpeg','.webp') else ('video' if ext in ('.mp4','.mov') else ('audio' if ext in ('.wav','.mp3','.m4a') else None))
      if not kind:raise ValueError('Upload PNG, JPG, WebP, MP4, MOV, WAV, MP3 or M4A.')
@@ -295,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
       from PIL import Image
       import io
       im=Image.open(io.BytesIO(raw));im.verify()
-     fid=f"a{int(time.time()*1000)}{uuid.uuid4().hex[:6]}";dest=DATA/'uploads'/(fid+ext);dest.write_bytes(raw);p['assets'].append({'id':fid,'name':name,'file':str(dest.relative_to(DATA)),'kind':kind,'sha256':sha(dest),'role':str(d.get('role','reference'))[:100]});event(p,'asset_uploaded',name)
+     ensure_dirs();fid=f"a{int(time.time()*1000)}{uuid.uuid4().hex[:6]}";dest=DATA/'uploads'/(fid+ext);dest.write_bytes(raw);p['assets'].append({'id':fid,'name':name,'file':str(dest.relative_to(DATA)),'kind':kind,'sha256':sha(dest),'role':str(d.get('role','reference'))[:100]});event(p,'asset_uploaded',name)
     elif len(parts)==4 and parts[:2]==['api','shots']:
      s=shot(p,parts[2]);action=parts[3]
      if not s:raise ValueError('Unknown shot')
@@ -306,6 +380,12 @@ class Handler(BaseHTTPRequestHandler):
       if 'negative' in d:
        if not isinstance(d['negative'],list) or len(d['negative'])>8:raise ValueError('Give up to eight constraints')
        s['negative']=[str(x)[:120] for x in d['negative']]
+      if 'seconds' in d:
+       if not scratch(p):raise ValueError('Shot length follows the master film.')
+       sec=int(d['seconds'])
+       if not 1<=sec<=30:raise ValueError('Seconds must be 1 to 30.')
+       s['seconds']=sec;s['approved']=False;s['source_duration']=max(int(s.get('source_duration',5)),4,sec);reflow(p)
+       if 'source_duration' in d:d['source_duration']=max(int(d['source_duration']),s['source_duration'])
       if 'source_duration' in d:
        duration=int(d['source_duration'])
        if duration<4 or duration>30 or duration*fps_of(p)<s['frames']:raise ValueError('Invalid source duration for this shot')
@@ -319,6 +399,7 @@ class Handler(BaseHTTPRequestHandler):
       s['board_approved']=False;s['approved']=False;event(p,'shot_edited',s['id'])
      elif action=='board':
       if not d.get('note','').strip():raise ValueError('Add a short storyboard review note.')
+      if not s.get('board'):raise ValueError('Add a storyboard image to this shot first.')
       s['board_approved']=True;s['board_review']={'note':d['note'][:1000],'time':stamp()};event(p,'board_approved',s['id'])
      elif action=='review':
       decision=d.get('decision');rid=d.get('take','original');note=d.get('note','').strip()
@@ -333,6 +414,28 @@ class Handler(BaseHTTPRequestHandler):
        if s['selected']==rid:s['approved']=False
        s['feedback']=note[:1000]
       event(p,'shot_'+decision,s['id']+' '+rid)
+     elif action in ('delete','move'):
+      if not scratch(p):raise ValueError('Shots of a master-film project cannot be removed or reordered.')
+      i=p['shots'].index(s)
+      if action=='delete':
+       if s['takes']:raise ValueError('This shot already has takes. Keep it, or start a new project.')
+       p['shots'].pop(i);event(p,'shot_deleted',s['id'])
+      else:
+       j=i+(-1 if d.get('direction')=='earlier' else 1)
+       if not 0<=j<len(p['shots']):raise ValueError('Already at the end.')
+       p['shots'][i],p['shots'][j]=p['shots'][j],p['shots'][i];event(p,'shot_moved',s['id'])
+      reflow(p);reapprove(p,chained_only=True)
+     elif action=='resolve':
+      t=clip(s,d.get('take'))
+      if not t or t['status']!='submit_unknown':raise ValueError('Only an uncertain submission can be resolved.')
+      if d.get('outcome')=='not_billed':
+       t.update(status='abandoned',resolved={'outcome':'user confirmed nothing was billed','time':stamp()});event(p,'submission_resolved',t['id']+' not billed')
+      elif d.get('outcome')=='attach':
+       tid=str(d.get('task_id','')).strip()
+       if not re.fullmatch(r'[\w.:-]{3,200}',tid):raise ValueError('Paste the task id exactly as the provider shows it.')
+       if any(x.get('task_id')==tid for sh in p['shots'] for x in sh['takes']):raise ValueError('That task id is already attached to a take.')
+       t.update(status='submitted',task_id=tid,resolved={'outcome':'user attached task id','time':stamp()});event(p,'submission_resolved',t['id']+' task id attached')
+      else:raise ValueError('Choose not_billed or attach.')
      elif action=='revoke':
       s['approved']=False
       if d.get('level')=='board':s['board_approved']=False
@@ -357,11 +460,22 @@ class Handler(BaseHTTPRequestHandler):
      preview=bool(d.get('preview'))
      if not preview and not approved(p):raise ValueError('Approve every storyboard and selected shot before export.')
      if any(x['status']=='running' for x in p['exports']):raise ValueError('An export is already running.')
-     eid=('preview-' if preview else 'film-')+str(int(time.time()));p['exports'].append({'id':eid,'status':'running','created':stamp(),'preview':preview});event(p,'export_started',eid);write(p);threading.Thread(target=export_safe,args=(eid,copy.deepcopy(p),preview),daemon=True).start();self.reply(200,{'id':eid});return
+     eid=('preview-' if preview else 'film-')+str(int(time.time()*1000));p['exports'].append({'id':eid,'status':'running','created':stamp(),'preview':preview});event(p,'export_started',eid);write(p);threading.Thread(target=export_safe,args=(eid,copy.deepcopy(p),preview),daemon=True).start();self.reply(200,{'id':eid});return
     else:raise ValueError('Unknown operation')
     write(p)
    self.reply(200,{'ok':True})
   except Exception as e:self.reply(400,{'error':str(e)})
 if __name__=='__main__':
  import argparse
- a=argparse.ArgumentParser();a.add_argument('--port',type=int,default=8765);o=a.parse_args();server=ThreadingHTTPServer(('127.0.0.1',o.port),Handler);print(f'Open http://127.0.0.1:{o.port}',flush=True);server.serve_forever()
+ a=argparse.ArgumentParser();a.add_argument('--port',type=int,default=8765);o=a.parse_args();ensure_dirs()
+ import fcntl
+ lock=open(DATA/'.studio.lock','w')
+ try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ except OSError:sys.exit('Another studio is already using this data folder. Close it first.')
+ if not PROJECT.exists():shutil.copy(ROOT/'project.example.json',PROJECT);print('Started a new empty project.',flush=True)
+ with LOCK:
+  try:
+   p=read();n=recover(p)
+   if n:event(p,'recovered',f'{n} item(s) were left unfinished by a restart');write(p);print(f'Recovered {n} unfinished item(s) from the last run.',flush=True)
+  except ValueError as e:print('Warning:',e,flush=True)
+ server=ThreadingHTTPServer(('127.0.0.1',o.port),Handler);print(f'Open http://127.0.0.1:{o.port}',flush=True);server.serve_forever()

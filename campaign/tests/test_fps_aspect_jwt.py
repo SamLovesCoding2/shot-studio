@@ -17,7 +17,7 @@ def test_fps_and_ratio_helpers():
     assert app.ratio_of({'width': '1000', 'height': '1000'}) == '1:1'
     assert app.ratio_of({'width': '2560', 'height': '1080'}) == '21:9'
     assert app.ratio_of({}) == '16:9'
-    assert app.out_size({'width': '1080', 'height': '1920'}, True) == (404, 720)
+    assert app.out_size({'width': '1080', 'height': '1920'}, True) == (720, 1280)
     assert app.out_size({'width': '1280', 'height': '720'}, False) == (3840, 2160)
 
 

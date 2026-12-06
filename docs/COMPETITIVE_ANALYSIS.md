@@ -20,6 +20,9 @@ Across every competitor read, none showed a first-class approval gate, locked br
 | Approval and traceability | None found with a real gate. Flow and Freepik offer sharing or comments. | Have: still-frame approval, take approval, exact prompt and reference hashes stored for every request. |
 | Team features, timeline editor, polish | Competitors are ahead (seats, SSO, timelines, plugins). | Gap: single user, local, no timeline. |
 
+## Evidence grades
+Rows marked "Have" are tested in code unless the evidence is only a competitor blog read. Competitor absence claims ("none showed an approval gate") come from the pages we could read and are not proof of absence. Several "Build next" rows below are now built: logo overlay in the cut, last-frame chaining (tested against a stand-in, never a live model), negation rewriting, shared palette line, cost estimate and active model in the page. Not built: automatic seam trimming, per-take similarity or logo-legibility checks, audio mixing, an editor timeline.
+
 ## Honest limits
 - Only Seedance has been run for real. Every other adapter is from public docs and is tested against a local stand-in server, which proves our side of the conversation, not the vendor's.
 - No cross-model benchmark of logo or text fidelity exists, so none of this is measured. The studies feature is how we would measure it.

@@ -2,11 +2,18 @@
 
 A small local workspace for planning, generating and reviewing a short brand film shot by shot with a video-generation API. Everything runs on your machine; the only paid calls happen when you press Submit on a shot.
 
+## What it is
+
+A local, spend-safe workspace for making or revising a short brand film shot by shot with a video-generation API. Its strengths are control and proof, not a timeline: nothing is billed until you press Submit on a shot, every request is recorded with hashes, and every shot needs a human approval before it goes in the cut. It is not a full editor: there is no timeline, audio mixing or team seats (export the film and finish in an editor).
+
 ## What it does
 
-- Compiles a structured shot (references, pinned first frame, camera, action) into one API request, and checks the prompt length first.
-- Lets you review each take, approve it, and stitch approved takes into a draft cut with ffmpeg.
+- **Start from nothing or from an existing film.** Add shots in the page, set their length, reorder them, choose the film's shape (16:9, 9:16, 1:1, 4:3, 21:9), final quality (1080p or 4K) and frame rate (24, 25, 30). Or load a project built around an existing master film, where shots follow that film.
+- Builds one API request per shot (approved still, camera, action, continuity, states, palette), checks it against the chosen model's limits where the model declares them, and only then lets you pay.
+- Review each take, approve it or send it back with feedback, and stitch approved takes into a cut with ffmpeg. Takes of the wrong shape are cropped to the film's shape, never stretched.
+- Soundtrack: upload an audio file, or use the master film's own sound. With neither, the export carries a silent track and the record says so. Generated clips' own audio is not used.
 - Keeps a record of every request, take and export in `data/project.json`, and writes it atomically.
+- After a crash or restart, takes that were mid-submit are marked uncertain (they may have billed) and unfinished exports are marked failed. For an uncertain take the page offers "I checked: nothing was billed" or "use this task id" so you are never stuck.
 - Binds to localhost only, rejects foreign `Host` and `Origin` headers, and blocks path traversal.
 
 ## Other video models
@@ -32,10 +39,10 @@ The film's length, frame rate and shape (for example 30 fps vertical) come from 
 ```bash
 pip install -r campaign/requirements.txt
 cp .env.example .env          # add ARK_API_KEY (never commit it)
-mkdir -p campaign/creative_workflow/data
-cp campaign/creative_workflow/project.example.json campaign/creative_workflow/data/project.json
-python campaign/creative_workflow/server.py
+python campaign/creative_workflow/server.py     # starts an empty project the first time
 ```
+
+First hour: Brief tab (name, shape, quality, upload a storyboard image per shot), Shots tab (add shots, open one, choose its image, approve the frame), then generate a draft.
 
 You need `ffmpeg` on your PATH (or set `FFMPEG` and `FFPROBE`).
 
@@ -49,7 +56,7 @@ Tests never call the API and never read a key.
 
 ## Known limits
 
-Exports left as `running` when the server stops need a manual edit of `project.json`. Concurrent writes to the same project are serialised by one lock, so run a single instance. This is a review tool, not a multi-user service.
+Concurrent writes to the same project are serialised by one lock, so run a single instance. This is a review tool, not a multi-user service.
 
 ## Fixing what every model gets wrong
 
